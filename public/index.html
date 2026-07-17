@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Organiseur</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__left">
+      <button id="btn-home" class="btn" title="Retour à l'accueil" hidden>← Accueil</button>
+      <h1 class="topbar__title" id="app-title">Organiseur</h1>
+    </div>
+    <div class="topbar__right">
+      <span id="save-state" class="save-state"></span>
+      <button id="btn-export" class="btn" title="Télécharger une sauvegarde JSON">Exporter</button>
+    </div>
+  </header>
+
+  <!-- Vue Accueil : galerie de tableaux -->
+  <main id="view-home" class="view">
+    <div class="home">
+      <h2 class="home__heading">Mes tableaux</h2>
+      <div id="board-grid" class="board-grid"></div>
+    </div>
+  </main>
+
+  <!-- Vue Tableau : colonnes + cartes -->
+  <main id="view-board" class="view" hidden>
+    <div id="board" class="board"></div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# Données locales — restent sur la machine, non versionnées
+/data/*.json
+/data/*.tmp
+
+# Sauvegardes exportées
+organiseur-sauvegarde-*.json
+
+# Fichiers système
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Éditeurs / IDE
+.vscode/
+.idea/
