@@ -18,10 +18,15 @@
     </div>
   </header>
 
-  <!-- Alerte permanente si la sauvegarde échoue : la perte de données ne doit jamais passer inaperçue -->
-  <div id="save-error" class="save-error" role="alert" hidden>
+  <!-- Bandeaux d'alerte : une perte de données ne doit jamais passer inaperçue -->
+  <div id="save-error" class="notice notice--error" role="alert" hidden>
     <span>⚠ <strong>Sauvegarde impossible.</strong> Vos modifications ne sont <strong>pas</strong> enregistrées. Vérifiez que la fenêtre <code>start.bat</code> est bien ouverte.</span>
     <button type="button" id="btn-retry-save" class="btn btn--secondary">Réessayer</button>
+  </div>
+
+  <div id="conflict-banner" class="notice notice--warning" role="alert" hidden>
+    <span>⚠ <strong>Le tableau a été modifié ailleurs.</strong> Rechargez pour obtenir la version à jour — vos modifications non enregistrées seront perdues.</span>
+    <button type="button" id="btn-reload" class="btn btn--secondary">Recharger</button>
   </div>
 
   <!-- Vue Accueil : galerie de tableaux -->
