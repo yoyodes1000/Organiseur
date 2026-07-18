@@ -6,13 +6,28 @@
   --card-bg: #ffffff;
   --text: #172b4d;
   --muted: #5e6c84;
-  --danger: #eb5a46;
+  --danger: #ae2e24;
+  --accent: #0055cc;
+  --border: #dfe1e6;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(9, 30, 66, .25);
+  --shadow-lg: 0 8px 24px rgba(9, 30, 66, .35);
+
+  /* Étiquettes : fonds clairs + texte foncé (contraste conforme WCAG AA) */
+  --lb-green: #7ee2b8;
+  --lb-yellow: #f5cd47;
+  --lb-orange: #fea362;
+  --lb-red: #ff9c8f;
+  --lb-purple: #dfd8fd;
+  --lb-blue: #85b8ff;
 }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
+
+/* L'attribut hidden doit toujours l'emporter sur les règles de mise en page :
+   sans cela, un `display:` défini plus bas rend l'élément visible malgré `hidden`. */
+[hidden] { display: none !important; }
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
@@ -21,6 +36,24 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+}
+body.modal-open { overflow: hidden; }
+
+/* Focus visible partout : exigence d'accessibilité */
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Masqué visuellement mais lu par les lecteurs d'écran */
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* ---------- Barre du haut ---------- */
@@ -37,21 +70,59 @@ body {
 .topbar__left, .topbar__right { display: flex; align-items: center; gap: 10px; }
 .topbar__title { margin: 0; font-size: 18px; font-weight: 700; }
 
-.save-state { font-size: 13px; min-width: 60px; opacity: .95; }
+.save-state { font-size: 13px; min-width: 60px; }
 .save-state.ok      { color: #d6ffe0; }
 .save-state.error   { color: #ffd6d6; }
 .save-state.pending { color: #fff3d6; }
 
+/* ---------- Bandeaux d'alerte ---------- */
+/* Base commune ; seules les couleurs distinguent les variantes.
+   `currentColor` fait suivre la bordure à la couleur du texte de chaque variante. */
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  font-size: 14px;
+  border-bottom: 2px solid currentColor;
+}
+.notice code {
+  background: rgba(0, 0, 0, .1);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.notice--error   { background: #ffd5d2; color: #ae2e24; }
+.notice--warning { background: #fff4e5; color: #7a4100; }
+
+/* ---------- Boutons ---------- */
 .btn {
   font: inherit;
   cursor: pointer;
   border: 0;
   border-radius: 4px;
-  padding: 6px 12px;
-  background: rgba(255, 255, 255, .2);
-  color: #fff;
+  padding: 7px 14px;
 }
-.btn:hover { background: rgba(255, 255, 255, .32); }
+.btn--topbar    { background: rgba(255, 255, 255, .2); color: #fff; }
+.btn--topbar:hover { background: rgba(255, 255, 255, .32); }
+.btn--primary   { background: var(--accent); color: #fff; }
+.btn--primary:hover { background: #0747a6; }
+.btn--secondary { background: var(--list-bg); color: var(--text); }
+.btn--secondary:hover { background: #dfe1e6; }
+.btn--danger    { background: transparent; color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+.btn--danger:hover { background: var(--danger); color: #fff; }
+
+.icon-btn {
+  border: 0;
+  background: var(--list-bg);
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-size: 13px;
+}
+.icon-btn:hover { background: #dfe1e6; color: var(--text); }
 
 /* ---------- Vues ---------- */
 .view { flex: 1 1 auto; overflow: auto; }
@@ -94,10 +165,10 @@ body {
   bottom: 8px;
   display: flex;
   gap: 4px;
-  opacity: 0;
-  transition: opacity .15s;
 }
-.board-card:hover .board-card__actions { opacity: 1; }
+.board-card__actions .icon-btn { opacity: .55; }
+.board-card:hover .board-card__actions .icon-btn,
+.board-card__actions .icon-btn:focus-visible { opacity: 1; }
 
 .board-card--add {
   align-items: center;
@@ -111,18 +182,7 @@ body {
   font-weight: 600;
   cursor: pointer;
 }
-.board-card--add:hover { background: #fff; }
-
-.icon-btn {
-  border: 0;
-  background: #ebecf0;
-  color: var(--muted);
-  cursor: pointer;
-  border-radius: 4px;
-  padding: 3px 7px;
-  font-size: 13px;
-}
-.icon-btn:hover { background: #dfe1e6; color: var(--text); }
+.board-card--add:hover { background: #fff; color: var(--text); }
 
 /* ---------- Tableau ---------- */
 .board {
@@ -135,7 +195,7 @@ body {
 }
 
 .list {
-  width: 272px;
+  width: 288px;
   flex: 0 0 auto;
   max-height: 100%;
   display: flex;
@@ -179,29 +239,190 @@ body {
 .list--add { background: rgba(0, 0, 0, .06); }
 .list--add .add-list-btn { color: var(--text); font-weight: 600; }
 
+/* ---------- Carte ---------- */
 .card {
-  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
   background: var(--card-bg);
+  border: 0;
   border-radius: 6px;
   box-shadow: var(--shadow);
-  padding: 8px 26px 8px 10px;
+  padding: 8px 10px;
   cursor: grab;
-  font-size: 14px;
+  font: inherit;
+  color: var(--text);
   word-break: break-word;
 }
 .card:hover { background: #fafbfc; }
 .card__text { white-space: pre-wrap; }
-.card__del {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  opacity: 0;
-  background: transparent;
-  padding: 2px 5px;
-  transition: opacity .12s;
-}
-.card:hover .card__del { opacity: .7; }
-.card__del:hover { opacity: 1; background: #ffe0dd; color: var(--danger); }
+.card.dragging      { opacity: .4; }
+.list.dragging-list { opacity: .5; }
 
-.card.dragging       { opacity: .4; }
-.list.dragging-list  { opacity: .5; }
+.card__labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.label-chip {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 1px 8px;
+  border-radius: 4px;
+  color: var(--text);
+}
+.label-chip--green  { background: var(--lb-green); }
+.label-chip--yellow { background: var(--lb-yellow); }
+.label-chip--orange { background: var(--lb-orange); }
+.label-chip--red    { background: var(--lb-red); }
+.label-chip--purple { background: var(--lb-purple); }
+.label-chip--blue   { background: var(--lb-blue); }
+
+/* Description visible directement sur la carte, tronquée à 4 lignes */
+.card__desc {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.card__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: var(--list-bg);
+  color: var(--muted);
+}
+.badge--priority-haute   { background: #ffd5d2; color: #ae2e24; }
+.badge--priority-moyenne { background: #ffe2bd; color: #a54800; }
+.badge--priority-basse   { background: #d3f1e0; color: #216e4e; }
+.badge--complete         { background: #d3f1e0; color: #216e4e; }
+
+/* ---------- Modale ---------- */
+.modal { position: fixed; inset: 0; z-index: 50; }
+.modal__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(9, 30, 66, .54);
+}
+.modal__dialog {
+  position: relative;
+  max-width: 620px;
+  width: calc(100% - 32px);
+  max-height: calc(100vh - 64px);
+  margin: 32px auto;
+  background: #fff;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+}
+.modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.modal__header h2 { margin: 0; font-size: 17px; }
+.modal__body {
+  padding: 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.modal__footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border);
+}
+
+/* ---------- Champs de formulaire ---------- */
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > label, .fieldset > legend, .checklist__head h3 {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 0;
+  padding: 0;
+}
+.field__hint { margin: 0; font-size: 12px; color: var(--muted); }
+.field-row { display: flex; gap: 16px; }
+.field-row .field { flex: 1; }
+.fieldset { border: 0; margin: 0; padding: 0; }
+
+input[type="text"], textarea, select {
+  font: inherit;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+  width: 100%;
+}
+input[type="text"]:focus, textarea:focus, select:focus { border-color: var(--accent); }
+textarea { resize: vertical; }
+input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 auto; cursor: pointer; }
+
+/* ---------- Éditeur d'étiquettes ---------- */
+.labels-editor { display: flex; flex-direction: column; gap: 6px; }
+.label-row { display: flex; align-items: center; gap: 10px; }
+.label-swatch {
+  width: 34px; height: 22px;
+  border-radius: 4px;
+  flex: 0 0 auto;
+}
+.label-swatch--green  { background: var(--lb-green); }
+.label-swatch--yellow { background: var(--lb-yellow); }
+.label-swatch--orange { background: var(--lb-orange); }
+.label-swatch--red    { background: var(--lb-red); }
+.label-swatch--purple { background: var(--lb-purple); }
+.label-swatch--blue   { background: var(--lb-blue); }
+
+/* ---------- Checklist ---------- */
+.checklist__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.checklist__progress { font-size: 12px; font-weight: 600; color: var(--muted); }
+.checklist { display: flex; flex-direction: column; gap: 4px; }
+.checklist__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+.checklist__item:hover { background: var(--bg); }
+.checklist__label { flex: 1; cursor: pointer; }
+.checklist__item.is-done .checklist__label {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.checklist__add { display: flex; gap: 8px; margin-top: 6px; }
+.checklist__add input { flex: 1; }
+
+/* ---------- Mouvement réduit ---------- */
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
