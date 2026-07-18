@@ -9,14 +9,20 @@
 <body>
   <header class="topbar">
     <div class="topbar__left">
-      <button id="btn-home" class="btn" title="Retour à l'accueil" hidden>← Accueil</button>
+      <button id="btn-home" class="btn btn--topbar" title="Retour à l'accueil" hidden>← Accueil</button>
       <h1 class="topbar__title" id="app-title">Organiseur</h1>
     </div>
     <div class="topbar__right">
-      <span id="save-state" class="save-state"></span>
-      <button id="btn-export" class="btn" title="Télécharger une sauvegarde JSON">Exporter</button>
+      <span id="save-state" class="save-state" role="status" aria-live="polite"></span>
+      <button id="btn-export" class="btn btn--topbar" title="Télécharger une sauvegarde JSON">Exporter</button>
     </div>
   </header>
+
+  <!-- Alerte permanente si la sauvegarde échoue : la perte de données ne doit jamais passer inaperçue -->
+  <div id="save-error" class="save-error" role="alert" hidden>
+    <span>⚠ <strong>Sauvegarde impossible.</strong> Vos modifications ne sont <strong>pas</strong> enregistrées. Vérifiez que la fenêtre <code>start.bat</code> est bien ouverte.</span>
+    <button type="button" id="btn-retry-save" class="btn btn--secondary">Réessayer</button>
+  </div>
 
   <!-- Vue Accueil : galerie de tableaux -->
   <main id="view-home" class="view">
@@ -30,6 +36,75 @@
   <main id="view-board" class="view" hidden>
     <div id="board" class="board"></div>
   </main>
+
+  <!-- Modale de détail d'une carte -->
+  <div id="card-modal" class="modal" hidden>
+    <div class="modal__backdrop" data-modal-close></div>
+
+    <div class="modal__dialog" role="dialog" aria-modal="true" aria-labelledby="modal-heading">
+      <div class="modal__header">
+        <h2 id="modal-heading">Détails de la carte</h2>
+        <button type="button" class="icon-btn modal__close" data-modal-close aria-label="Fermer la fenêtre">✕</button>
+      </div>
+
+      <div class="modal__body">
+        <div class="field">
+          <label for="f-title">Titre</label>
+          <input type="text" id="f-title" autocomplete="off">
+        </div>
+
+        <div class="field">
+          <label for="f-desc">Description</label>
+          <textarea id="f-desc" rows="4" placeholder="Ajoutez des détails…"></textarea>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="f-priority">Priorité</label>
+            <select id="f-priority">
+              <option value="">Non définie</option>
+              <option value="haute">Haute</option>
+              <option value="moyenne">Moyenne</option>
+              <option value="basse">Basse</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-difficulty">Difficulté</label>
+            <select id="f-difficulty">
+              <option value="">Non définie</option>
+              <option value="facile">Facile</option>
+              <option value="moyen">Moyen</option>
+              <option value="difficile">Difficile</option>
+            </select>
+          </div>
+        </div>
+
+        <fieldset class="field fieldset">
+          <legend>Étiquettes</legend>
+          <p class="field__hint">Cochez celles qui s'appliquent. Le nom est modifiable pour tout le tableau.</p>
+          <div id="f-labels" class="labels-editor"></div>
+        </fieldset>
+
+        <section class="field" aria-labelledby="checklist-heading">
+          <div class="checklist__head">
+            <h3 id="checklist-heading">Checklist</h3>
+            <span id="f-checklist-progress" class="checklist__progress"></span>
+          </div>
+          <div id="f-checklist" class="checklist"></div>
+          <form id="f-checklist-add" class="checklist__add">
+            <label class="sr-only" for="f-checklist-new">Nouvelle sous-tâche</label>
+            <input type="text" id="f-checklist-new" placeholder="Ajouter une sous-tâche…" autocomplete="off">
+            <button type="submit" class="btn btn--secondary">Ajouter</button>
+          </form>
+        </section>
+      </div>
+
+      <div class="modal__footer">
+        <button type="button" id="f-delete" class="btn btn--danger">Supprimer la carte</button>
+        <button type="button" class="btn btn--primary" data-modal-close>Fermer</button>
+      </div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

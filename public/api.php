@@ -63,7 +63,9 @@ if ($method === 'POST' && $action === 'save') {
     }
 
     // Écriture atomique : fichier temporaire puis renommage.
-    $tmp = $dataFile . '.tmp';
+    // Le nom du temporaire est unique par requête, sinon deux sauvegardes
+    // simultanées écriraient dans le même fichier et se corrompraient.
+    $tmp = $dataFile . '.' . bin2hex(random_bytes(6)) . '.tmp';
     if (file_put_contents($tmp, $json, LOCK_EX) === false) {
         send(['error' => 'Écriture impossible.'], 500);
     }
