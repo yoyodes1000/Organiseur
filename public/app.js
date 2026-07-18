@@ -39,8 +39,20 @@ const SAVED_MESSAGE_MS = 1500;
 /** Délai avant nouvelle tentative quand une sauvegarde échoue (serveur arrêté, etc.). */
 const RETRY_DELAY_MS = 5000;
 
+/** Fréquence de surveillance des modifications faites en dehors de cette page. */
+const POLL_INTERVAL_MS = 4000;
+
+/** Code HTTP renvoyé par le serveur quand le fichier a changé entre-temps. */
+const CONFLICT_STATUS = 409;
+
 let state = { version: 1, boards: [] };
 let currentBoardId = null;
+
+/**
+ * Empreinte du fichier telle que connue par cette page. Sert à détecter qu'une
+ * modification est arrivée ailleurs, et à refuser d'écraser une version plus récente.
+ */
+let knownVersion = null;
 let saveTimer = null;
 let retryTimer = null;
 
@@ -109,18 +121,36 @@ function difficultyLabel(value) {
 }
 
 /* ---------- API / sauvegarde ---------- */
+/** Renvoie { version, data }. */
 async function apiLoad() {
   const res = await fetch(`${API}?action=load`);
   if (!res.ok) throw new Error('Chargement impossible');
   return res.json();
 }
 
+/** Requête légère : sert uniquement à savoir si le fichier a bougé. */
+async function apiVersion() {
+  const res = await fetch(`${API}?action=version`);
+  if (!res.ok) throw new Error('Version indisponible');
+  return res.json();
+}
+
+/**
+ * Envoie l'état accompagné de la version connue. Le serveur refuse l'écriture
+ * si le fichier a changé depuis : l'erreur porte alors `isConflict`.
+ */
 async function apiSave(data) {
   const res = await fetch(`${API}?action=save`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    body: JSON.stringify({ version: knownVersion, data }),
   });
+
+  if (res.status === CONFLICT_STATUS) {
+    const conflict = new Error('Le fichier a été modifié ailleurs');
+    conflict.isConflict = true;
+    throw conflict;
+  }
   if (!res.ok) throw new Error('Sauvegarde impossible');
   return res.json();
 }
@@ -142,7 +172,8 @@ async function doSave() {
   clearTimeout(retryTimer);
   try {
     setSaveState('Enregistrement…', 'pending');
-    await apiSave(state);
+    const { version } = await apiSave(state);
+    knownVersion = version;
     hasUnsavedChanges = false;
     $('#save-error').hidden = true;
     setSaveState('Enregistré ✓', 'ok');
@@ -151,12 +182,74 @@ async function doSave() {
     }, SAVED_MESSAGE_MS);
   } catch (e) {
     console.error(e);
-    // Échec = alerte bien visible + nouvelle tentative : une perte de données
-    // ne doit jamais passer inaperçue.
+
+    // Conflit : le fichier a été modifié ailleurs. Surtout pas de nouvelle
+    // tentative — ce serait écraser ce travail. On demande l'arbitrage.
+    if (e.isConflict) {
+      setSaveState('CONFLIT', 'error');
+      showConflict();
+      return;
+    }
+
+    // Échec réseau : alerte bien visible + nouvelle tentative. Une perte de
+    // données ne doit jamais passer inaperçue.
     setSaveState('NON ENREGISTRÉ', 'error');
     $('#save-error').hidden = false;
     retryTimer = setTimeout(doSave, RETRY_DELAY_MS);
   }
+}
+
+/* ---------- Surveillance des modifications extérieures ---------- */
+function showConflict() { $('#conflict-banner').hidden = false; }
+function hideConflict() { $('#conflict-banner').hidden = true; }
+
+/** Vrai si l'utilisateur est en pleine action : on ne recharge pas sous ses doigts. */
+function isBusy() {
+  return !$('#card-modal').hidden || draggingCardEl !== null || draggingListEl !== null;
+}
+
+/** Recharge l'état depuis le disque, en abandonnant les modifications locales. */
+async function reloadFromServer() {
+  try {
+    const { version, data } = await apiLoad();
+    knownVersion = version;
+    state = (data && Array.isArray(data.boards)) ? data : { version: 1, boards: [] };
+    hasUnsavedChanges = false;
+    hideConflict();
+    $('#save-error').hidden = true;
+    setSaveState('');
+
+    // Rester sur la vue courante si le tableau ouvert existe toujours.
+    if (currentBoardId && state.boards.some(b => b.id === currentBoardId)) {
+      openBoard(currentBoardId);
+    } else {
+      showHome();
+    }
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+async function checkForExternalChanges() {
+  if (document.hidden) return; // onglet en arrière-plan : rien à rafraîchir
+  try {
+    const { version } = await apiVersion();
+    if (version === knownVersion) return;
+
+    // Le fichier a changé ailleurs : on ne recharge d'office que si rien
+    // ne risque d'être perdu ni interrompu.
+    if (hasUnsavedChanges || isBusy()) {
+      showConflict();
+      return;
+    }
+    await reloadFromServer();
+  } catch (e) {
+    // Serveur injoignable : doSave affiche déjà l'alerte, inutile d'en ajouter une.
+  }
+}
+
+function startWatching() {
+  setInterval(checkForExternalChanges, POLL_INTERVAL_MS);
 }
 
 /* ---------- Navigation entre vues ---------- */
@@ -839,6 +932,7 @@ function setupEvents() {
 
   // Fiabilité de la sauvegarde
   $('#btn-retry-save').addEventListener('click', doSave);
+  $('#btn-reload').addEventListener('click', reloadFromServer);
 
   // Dernier rempart : empêcher de quitter/rafraîchir avec du travail non enregistré.
   window.addEventListener('beforeunload', (e) => {
@@ -852,14 +946,16 @@ function setupEvents() {
 async function init() {
   setupEvents();
   try {
-    const loaded = await apiLoad();
-    state = (loaded && Array.isArray(loaded.boards)) ? loaded : { version: 1, boards: [] };
+    const { version, data } = await apiLoad();
+    knownVersion = version;
+    state = (data && Array.isArray(data.boards)) ? data : { version: 1, boards: [] };
   } catch (e) {
     setSaveState('Erreur de chargement', 'error');
     console.error(e);
     state = { version: 1, boards: [] };
   }
   showHome();
+  startWatching();
 }
 
 document.addEventListener('DOMContentLoaded', init);

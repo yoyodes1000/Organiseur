@@ -75,24 +75,26 @@ body.modal-open { overflow: hidden; }
 .save-state.error   { color: #ffd6d6; }
 .save-state.pending { color: #fff3d6; }
 
-/* ---------- Alerte de sauvegarde ---------- */
-.save-error {
+/* ---------- Bandeaux d'alerte ---------- */
+/* Base commune ; seules les couleurs distinguent les variantes.
+   `currentColor` fait suivre la bordure à la couleur du texte de chaque variante. */
+.notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex: 0 0 auto;
   padding: 12px 16px;
-  background: #ffd5d2;
-  color: #ae2e24;
-  border-bottom: 2px solid #ae2e24;
   font-size: 14px;
+  border-bottom: 2px solid currentColor;
 }
-.save-error code {
-  background: rgba(174, 46, 36, .12);
+.notice code {
+  background: rgba(0, 0, 0, .1);
   padding: 1px 5px;
   border-radius: 3px;
 }
+.notice--error   { background: #ffd5d2; color: #ae2e24; }
+.notice--warning { background: #fff4e5; color: #7a4100; }
 
 /* ---------- Boutons ---------- */
 .btn {
