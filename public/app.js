@@ -6,12 +6,51 @@
 
 const API = 'api.php';
 
+/** Palette d'étiquettes disponible sur chaque tableau (noms personnalisables). */
+const LABEL_PALETTE = [
+  { id: 'lb_green',  color: 'green',  defaultName: 'Verte'    },
+  { id: 'lb_yellow', color: 'yellow', defaultName: 'Jaune'    },
+  { id: 'lb_orange', color: 'orange', defaultName: 'Orange'   },
+  { id: 'lb_red',    color: 'red',    defaultName: 'Rouge'    },
+  { id: 'lb_purple', color: 'purple', defaultName: 'Violette' },
+  { id: 'lb_blue',   color: 'blue',   defaultName: 'Bleue'    },
+];
+
+const PRIORITIES = [
+  { value: 'haute',   label: 'haute'   },
+  { value: 'moyenne', label: 'moyenne' },
+  { value: 'basse',   label: 'basse'   },
+];
+
+const DIFFICULTIES = [
+  { value: 'facile',    label: 'facile'    },
+  { value: 'moyen',     label: 'moyen'     },
+  { value: 'difficile', label: 'difficile' },
+];
+
+const UNTITLED_CARD = 'Sans titre';
+
+/** Inactivité attendue avant d'écrire sur le disque : évite une écriture à chaque frappe. */
+const SAVE_DEBOUNCE_MS = 500;
+
+/** Durée d'affichage du message de confirmation avant effacement. */
+const SAVED_MESSAGE_MS = 1500;
+
+/** Délai avant nouvelle tentative quand une sauvegarde échoue (serveur arrêté, etc.). */
+const RETRY_DELAY_MS = 5000;
+
 let state = { version: 1, boards: [] };
 let currentBoardId = null;
 let saveTimer = null;
+let retryTimer = null;
+
+/** Vrai tant que des modifications n'ont pas été écrites sur le disque. */
+let hasUnsavedChanges = false;
 
 let draggingCardEl = null;
 let draggingListEl = null;
+
+let modalCardId = null;
 
 /* ---------- Utilitaires ---------- */
 const $  = (sel, root = document) => root.querySelector(sel);
@@ -27,10 +66,46 @@ function currentBoard() {
 
 function findCard(board, cardId) {
   for (const list of board.lists) {
-    const c = list.cards.find(card => card.id === cardId);
-    if (c) return c;
+    const found = list.cards.find(card => card.id === cardId);
+    if (found) return found;
   }
   return null;
+}
+
+/* ---------- Accès sûr aux champs optionnels d'une carte ---------- */
+function cardLabels(card)    { return Array.isArray(card.labels) ? card.labels : []; }
+function cardChecklist(card) { return Array.isArray(card.checklist) ? card.checklist : []; }
+
+function checklistProgress(card) {
+  const items = cardChecklist(card);
+  return { done: items.filter(item => item.done).length, total: items.length };
+}
+
+function boardLabelNames(board) {
+  // PHP renvoie un objet vide {} sous la forme d'un tableau []. Sans cette
+  // normalisation, les noms d'étiquettes écrits sur un tableau seraient
+  // silencieusement supprimés par JSON.stringify.
+  if (!board.labels || typeof board.labels !== 'object' || Array.isArray(board.labels)) {
+    board.labels = {};
+  }
+  return board.labels;
+}
+
+function labelName(board, labelId) {
+  const definition = LABEL_PALETTE.find(l => l.id === labelId);
+  const custom = boardLabelNames(board)[labelId];
+  if (custom && custom.trim()) return custom.trim();
+  return definition ? definition.defaultName : 'Étiquette';
+}
+
+function priorityLabel(value) {
+  const found = PRIORITIES.find(p => p.value === value);
+  return found ? found.label : '';
+}
+
+function difficultyLabel(value) {
+  const found = DIFFICULTIES.find(d => d.value === value);
+  return found ? found.label : '';
 }
 
 /* ---------- API / sauvegarde ---------- */
@@ -57,22 +132,30 @@ function setSaveState(text, cls = '') {
 }
 
 function scheduleSave() {
+  hasUnsavedChanges = true;
   setSaveState('Modifications non enregistrées…', 'pending');
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(doSave, 500);
+  saveTimer = setTimeout(doSave, SAVE_DEBOUNCE_MS);
 }
 
 async function doSave() {
+  clearTimeout(retryTimer);
   try {
     setSaveState('Enregistrement…', 'pending');
     await apiSave(state);
+    hasUnsavedChanges = false;
+    $('#save-error').hidden = true;
     setSaveState('Enregistré ✓', 'ok');
     setTimeout(() => {
       if ($('#save-state').textContent === 'Enregistré ✓') setSaveState('');
-    }, 1500);
+    }, SAVED_MESSAGE_MS);
   } catch (e) {
-    setSaveState("Erreur d'enregistrement", 'error');
     console.error(e);
+    // Échec = alerte bien visible + nouvelle tentative : une perte de données
+    // ne doit jamais passer inaperçue.
+    setSaveState('NON ENREGISTRÉ', 'error');
+    $('#save-error').hidden = false;
+    retryTimer = setTimeout(doSave, RETRY_DELAY_MS);
   }
 }
 
@@ -103,11 +186,11 @@ function renderHome() {
   grid.innerHTML = '';
 
   for (const board of state.boards) {
-    const nCards = board.lists.reduce((s, l) => s + l.cards.length, 0);
+    const cardCount = board.lists.reduce((sum, list) => sum + list.cards.length, 0);
 
-    const card = document.createElement('div');
-    card.className = 'board-card';
-    card.innerHTML = `
+    const tile = document.createElement('div');
+    tile.className = 'board-card';
+    tile.innerHTML = `
       <button class="board-card__open" data-id="${board.id}">
         <span class="board-card__title"></span>
         <span class="board-card__meta"></span>
@@ -116,10 +199,10 @@ function renderHome() {
         <button class="icon-btn" data-act="rename" data-id="${board.id}" title="Renommer">✎</button>
         <button class="icon-btn" data-act="delete" data-id="${board.id}" title="Supprimer">🗑</button>
       </div>`;
-    $('.board-card__title', card).textContent = board.title;
-    $('.board-card__meta', card).textContent =
-      `${board.lists.length} liste(s) · ${nCards} carte(s)`;
-    grid.appendChild(card);
+    $('.board-card__title', tile).textContent = board.title;
+    $('.board-card__meta', tile).textContent =
+      `${board.lists.length} liste(s) · ${cardCount} carte(s)`;
+    grid.appendChild(tile);
   }
 
   const add = document.createElement('button');
@@ -132,18 +215,18 @@ function renderHome() {
 /* ---------- Rendu : tableau ---------- */
 function renderBoard() {
   const board = currentBoard();
-  const el = $('#board');
-  el.innerHTML = '';
+  const container = $('#board');
+  container.innerHTML = '';
   if (!board) return;
 
   for (const list of board.lists) {
-    el.appendChild(renderList(list));
+    container.appendChild(renderList(list));
   }
 
   const addList = document.createElement('div');
   addList.className = 'list list--add';
   addList.innerHTML = `<button class="add-list-btn">+ Ajouter une liste</button>`;
-  el.appendChild(addList);
+  container.appendChild(addList);
 }
 
 function renderList(list) {
@@ -175,34 +258,115 @@ function renderList(list) {
 }
 
 function renderCard(card) {
+  const board = currentBoard();
   const el = document.createElement('div');
   el.className = 'card';
   el.dataset.id = card.id;
   el.draggable = true;
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.setAttribute('aria-label', cardAriaLabel(board, card));
 
-  const txt = document.createElement('div');
-  txt.className = 'card__text';
-  txt.textContent = card.text;
+  const labels = cardLabels(card);
+  if (labels.length) {
+    const chips = document.createElement('div');
+    chips.className = 'card__labels';
+    for (const labelId of labels) {
+      const definition = LABEL_PALETTE.find(l => l.id === labelId);
+      if (!definition) continue;
+      const chip = document.createElement('span');
+      chip.className = `label-chip label-chip--${definition.color}`;
+      chip.textContent = labelName(board, labelId);
+      chips.appendChild(chip);
+    }
+    el.appendChild(chips);
+  }
 
-  const del = document.createElement('button');
-  del.className = 'card__del icon-btn';
-  del.textContent = '✕';
-  del.title = 'Supprimer la carte';
+  const text = document.createElement('div');
+  text.className = 'card__text';
+  text.textContent = card.text;
+  el.appendChild(text);
 
-  el.append(txt, del);
+  if (card.description && card.description.trim()) {
+    const description = document.createElement('div');
+    description.className = 'card__desc';
+    description.textContent = card.description.trim();
+    el.appendChild(description);
+  }
+
+  const badges = renderBadges(card);
+  if (badges) el.appendChild(badges);
+
   return el;
+}
+
+/** Badges compacts. Chaque badge porte du texte : jamais d'information par la seule couleur. */
+function renderBadges(card) {
+  const items = [];
+
+  if (card.priority) {
+    items.push({
+      className: `badge badge--priority-${card.priority}`,
+      text: `Priorité ${priorityLabel(card.priority)}`,
+    });
+  }
+  if (card.difficulty) {
+    items.push({ className: 'badge', text: `Difficulté ${difficultyLabel(card.difficulty)}` });
+  }
+
+  const { done, total } = checklistProgress(card);
+  if (total > 0) {
+    items.push({
+      className: 'badge' + (done === total ? ' badge--complete' : ''),
+      text: `Checklist ${done}/${total}`,
+    });
+  }
+  // Pas de badge « Description » : le texte est affiché directement sur la carte.
+
+  if (!items.length) return null;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'card__badges';
+  for (const item of items) {
+    const badge = document.createElement('span');
+    badge.className = item.className;
+    badge.textContent = item.text;
+    wrap.appendChild(badge);
+  }
+  return wrap;
+}
+
+/** Description vocale complète de la carte pour les lecteurs d'écran. */
+function cardAriaLabel(board, card) {
+  const parts = [`Ouvrir la carte : ${card.text}`];
+
+  // aria-label remplace le contenu lu : la description doit y figurer en toutes lettres.
+  if (card.description && card.description.trim()) {
+    parts.push(`description : ${card.description.trim()}`);
+  }
+
+  const labels = cardLabels(card).map(id => labelName(board, id));
+  if (labels.length) parts.push(`étiquettes : ${labels.join(', ')}`);
+  if (card.priority) parts.push(`priorité ${priorityLabel(card.priority)}`);
+  if (card.difficulty) parts.push(`difficulté ${difficultyLabel(card.difficulty)}`);
+
+  const { done, total } = checklistProgress(card);
+  if (total) parts.push(`checklist ${done} sur ${total}`);
+
+  return parts.join(', ');
 }
 
 /* ---------- Actions : tableaux (accueil) ---------- */
 function onNewBoard() {
   const title = prompt('Nom du nouveau tableau :', 'Nouveau tableau');
   if (title == null) return;
-  const t = title.trim();
-  if (!t) return;
+  const trimmed = title.trim();
+  if (!trimmed) return;
 
   const board = {
     id: uid('b'),
-    title: t,
+    title: trimmed,
+    labels: {},
     lists: [
       { id: uid('l'), title: 'À faire',  cards: [] },
       { id: uid('l'), title: 'En cours', cards: [] },
@@ -215,22 +379,22 @@ function onNewBoard() {
 }
 
 function onRenameBoard(id) {
-  const b = state.boards.find(x => x.id === id);
-  if (!b) return;
-  const name = prompt('Renommer le tableau :', b.title);
+  const board = state.boards.find(b => b.id === id);
+  if (!board) return;
+  const name = prompt('Renommer le tableau :', board.title);
   if (name == null) return;
-  const t = name.trim();
-  if (!t) return;
-  b.title = t;
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  board.title = trimmed;
   renderHome();
   scheduleSave();
 }
 
 function onDeleteBoard(id) {
-  const b = state.boards.find(x => x.id === id);
-  if (!b) return;
-  if (!confirm(`Supprimer le tableau « ${b.title} » et tout son contenu ?`)) return;
-  state.boards = state.boards.filter(x => x.id !== id);
+  const board = state.boards.find(b => b.id === id);
+  if (!board) return;
+  if (!confirm(`Supprimer le tableau « ${board.title} » et tout son contenu ?`)) return;
+  state.boards = state.boards.filter(b => b.id !== id);
   renderHome();
   scheduleSave();
 }
@@ -241,9 +405,9 @@ function onAddList() {
   if (!board) return;
   const title = prompt('Nom de la nouvelle liste :', 'Nouvelle liste');
   if (title == null) return;
-  const t = title.trim();
-  if (!t) return;
-  board.lists.push({ id: uid('l'), title: t, cards: [] });
+  const trimmed = title.trim();
+  if (!trimmed) return;
+  board.lists.push({ id: uid('l'), title: trimmed, cards: [] });
   renderBoard();
   scheduleSave();
 }
@@ -254,9 +418,9 @@ function onRenameList(listEl) {
   if (!list) return;
   const name = prompt('Renommer la liste :', list.title);
   if (name == null) return;
-  const t = name.trim();
-  if (!t) return;
-  list.title = t;
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  list.title = trimmed;
   renderBoard();
   scheduleSave();
 }
@@ -276,37 +440,216 @@ function onAddCard(listEl) {
   const board = currentBoard();
   const list = board.lists.find(l => l.id === listEl.dataset.id);
   if (!list) return;
-  const text = prompt('Contenu de la carte :', '');
+  const text = prompt('Titre de la carte :', '');
   if (text == null) return;
-  const t = text.trim();
-  if (!t) return;
-  list.cards.push({ id: uid('c'), text: t });
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  list.cards.push({ id: uid('c'), text: trimmed });
   renderBoard();
   scheduleSave();
 }
 
-function onEditCard(cardEl) {
+/* ---------- Modale de détail d'une carte ---------- */
+function modalCard() {
   const board = currentBoard();
-  const card = findCard(board, cardEl.dataset.id);
+  if (!board || !modalCardId) return null;
+  return findCard(board, modalCardId);
+}
+
+function openCardModal(cardId) {
+  const board = currentBoard();
+  const card = board ? findCard(board, cardId) : null;
   if (!card) return;
-  const text = prompt('Modifier la carte :', card.text);
-  if (text == null) return;
-  const t = text.trim();
-  if (!t) return;
-  card.text = t;
+
+  modalCardId = cardId;
+
+  $('#f-title').value = card.text || '';
+  $('#f-desc').value = card.description || '';
+  $('#f-priority').value = card.priority || '';
+  $('#f-difficulty').value = card.difficulty || '';
+  renderLabelsEditor(board, card);
+  renderChecklist(card);
+
+  $('#card-modal').hidden = false;
+  document.body.classList.add('modal-open');
+  document.addEventListener('keydown', onModalKeydown, true);
+
+  const titleField = $('#f-title');
+  titleField.focus();
+  titleField.select();
+}
+
+function closeCardModal() {
+  const card = modalCard();
+  if (card && !String(card.text || '').trim()) {
+    card.text = UNTITLED_CARD;
+    scheduleSave();
+  }
+
+  const cardId = modalCardId;
+  modalCardId = null;
+
+  $('#card-modal').hidden = true;
+  document.body.classList.remove('modal-open');
+  document.removeEventListener('keydown', onModalKeydown, true);
+
   renderBoard();
+
+  if (cardId) {
+    const cardEl = $(`#board .card[data-id="${cardId}"]`);
+    if (cardEl) cardEl.focus();
+  }
+}
+
+/** Échap ferme la modale ; Tab reste piégé à l'intérieur (exigence d'accessibilité). */
+function onModalKeydown(e) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeCardModal();
+    return;
+  }
+  if (e.key !== 'Tab') return;
+
+  const focusables = $$(
+    'button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])',
+    $('.modal__dialog')
+  ).filter(el => !el.disabled && el.offsetParent !== null);
+
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function renderLabelsEditor(board, card) {
+  const container = $('#f-labels');
+  container.innerHTML = '';
+  const names = boardLabelNames(board);
+  const applied = new Set(cardLabels(card));
+
+  for (const definition of LABEL_PALETTE) {
+    const row = document.createElement('div');
+    row.className = 'label-row';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = applied.has(definition.id);
+    checkbox.setAttribute('aria-label', `Appliquer l'étiquette ${labelName(board, definition.id)}`);
+    checkbox.addEventListener('change', () => toggleCardLabel(definition.id, checkbox.checked));
+
+    const swatch = document.createElement('span');
+    swatch.className = `label-swatch label-swatch--${definition.color}`;
+    swatch.setAttribute('aria-hidden', 'true');
+
+    const nameField = document.createElement('input');
+    nameField.type = 'text';
+    nameField.value = names[definition.id] || '';
+    nameField.placeholder = definition.defaultName;
+    nameField.setAttribute('aria-label', `Nom de l'étiquette ${definition.defaultName}`);
+    nameField.addEventListener('input', () => {
+      names[definition.id] = nameField.value;
+      checkbox.setAttribute('aria-label', `Appliquer l'étiquette ${labelName(board, definition.id)}`);
+      scheduleSave();
+    });
+
+    row.append(checkbox, swatch, nameField);
+    container.appendChild(row);
+  }
+}
+
+function toggleCardLabel(labelId, isApplied) {
+  const card = modalCard();
+  if (!card) return;
+  const labels = new Set(cardLabels(card));
+  if (isApplied) labels.add(labelId);
+  else labels.delete(labelId);
+  card.labels = [...labels];
   scheduleSave();
 }
 
-function onDeleteCard(cardEl) {
-  const board = currentBoard();
-  const id = cardEl.dataset.id;
-  for (const list of board.lists) {
-    const i = list.cards.findIndex(c => c.id === id);
-    if (i >= 0) { list.cards.splice(i, 1); break; }
+function renderChecklist(card) {
+  const container = $('#f-checklist');
+  container.innerHTML = '';
+
+  for (const item of cardChecklist(card)) {
+    const row = document.createElement('div');
+    row.className = 'checklist__item' + (item.done ? ' is-done' : '');
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = `ck-${item.id}`;
+    checkbox.checked = Boolean(item.done);
+    checkbox.addEventListener('change', () => {
+      item.done = checkbox.checked;
+      scheduleSave();
+      renderChecklist(card);
+    });
+
+    const label = document.createElement('label');
+    label.className = 'checklist__label';
+    label.htmlFor = checkbox.id;
+    label.textContent = item.text;
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'icon-btn';
+    remove.textContent = '✕';
+    remove.setAttribute('aria-label', `Supprimer la sous-tâche « ${item.text} »`);
+    remove.addEventListener('click', () => {
+      card.checklist = cardChecklist(card).filter(i => i.id !== item.id);
+      scheduleSave();
+      renderChecklist(card);
+    });
+
+    row.append(checkbox, label, remove);
+    container.appendChild(row);
   }
-  renderBoard();
+
+  const { done, total } = checklistProgress(card);
+  $('#f-checklist-progress').textContent = total ? `${done}/${total} terminé(s)` : '';
+}
+
+function onAddChecklistItem(e) {
+  e.preventDefault();
+  const card = modalCard();
+  if (!card) return;
+
+  const field = $('#f-checklist-new');
+  const text = field.value.trim();
+  if (!text) return;
+
+  if (!Array.isArray(card.checklist)) card.checklist = [];
+  card.checklist.push({ id: uid('ck'), text, done: false });
+
+  field.value = '';
   scheduleSave();
+  renderChecklist(card);
+  field.focus();
+}
+
+function onDeleteCardFromModal() {
+  const card = modalCard();
+  if (!card) return;
+  if (!confirm(`Supprimer la carte « ${card.text} » ?`)) return;
+
+  const board = currentBoard();
+  for (const list of board.lists) {
+    const index = list.cards.findIndex(c => c.id === card.id);
+    if (index >= 0) {
+      list.cards.splice(index, 1);
+      break;
+    }
+  }
+  scheduleSave();
+  modalCardId = null;
+  closeCardModal();
 }
 
 /* ---------- Glisser-déposer ---------- */
@@ -364,25 +707,25 @@ function onDragOver(e) {
   if (draggingListEl) {
     e.preventDefault();
     const after = getDragAfterListElement(boardEl, e.clientX);
-    const addCol = $('.list--add', boardEl);
-    if (after == null) boardEl.insertBefore(draggingListEl, addCol);
+    const addColumn = $('.list--add', boardEl);
+    if (after == null) boardEl.insertBefore(draggingListEl, addColumn);
     else boardEl.insertBefore(draggingListEl, after);
   }
 }
 
 function onDragEnd() {
-  let changed = false;
+  let moved = false;
   if (draggingCardEl) {
     draggingCardEl.classList.remove('dragging');
     draggingCardEl = null;
-    changed = true;
+    moved = true;
   }
   if (draggingListEl) {
     draggingListEl.classList.remove('dragging-list');
     draggingListEl = null;
-    changed = true;
+    moved = true;
   }
-  if (changed) syncModelFromDom();
+  if (moved) syncModelFromDom();
 }
 
 /** Reconstruit l'ordre des listes et des cartes à partir du DOM. */
@@ -406,12 +749,12 @@ function onExport() {
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `organiseur-sauvegarde-${stamp}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `organiseur-sauvegarde-${stamp}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
   URL.revokeObjectURL(url);
 }
 
@@ -427,10 +770,10 @@ function setupEvents() {
   gridEl.addEventListener('click', (e) => {
     const open = e.target.closest('.board-card__open');
     if (open) return openBoard(open.dataset.id);
-    const act = e.target.closest('[data-act]');
-    if (act) {
-      if (act.dataset.act === 'rename') return onRenameBoard(act.dataset.id);
-      if (act.dataset.act === 'delete') return onDeleteBoard(act.dataset.id);
+    const action = e.target.closest('[data-act]');
+    if (action) {
+      if (action.dataset.act === 'rename') return onRenameBoard(action.dataset.id);
+      if (action.dataset.act === 'delete') return onDeleteBoard(action.dataset.id);
     }
     if (e.target.closest('#btn-new-board')) return onNewBoard();
   });
@@ -440,13 +783,22 @@ function setupEvents() {
     if (e.target.closest('.add-list-btn')) return onAddList();
     if (e.target.closest('.add-card-btn')) return onAddCard(e.target.closest('.list'));
     if (e.target.closest('.list__del'))    return onDeleteList(e.target.closest('.list'));
-    if (e.target.closest('.card__del'))     return onDeleteCard(e.target.closest('.card'));
+    const cardEl = e.target.closest('.card');
+    if (cardEl) return openCardModal(cardEl.dataset.id);
   });
 
-  // Tableau : double-clic (édition)
-  boardEl.addEventListener('dblclick', (e) => {
+  // Tableau : clavier — ouvrir une carte avec Entrée ou Espace
+  boardEl.addEventListener('keydown', (e) => {
     const cardEl = e.target.closest('.card');
-    if (cardEl && !e.target.closest('.card__del')) return onEditCard(cardEl);
+    if (!cardEl) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openCardModal(cardEl.dataset.id);
+    }
+  });
+
+  // Tableau : renommer une liste au double-clic
+  boardEl.addEventListener('dblclick', (e) => {
     if (e.target.closest('.list__title')) return onRenameList(e.target.closest('.list'));
   });
 
@@ -454,6 +806,46 @@ function setupEvents() {
   boardEl.addEventListener('dragstart', onDragStart);
   boardEl.addEventListener('dragover', onDragOver);
   boardEl.addEventListener('dragend', onDragEnd);
+
+  // Modale
+  $$('[data-modal-close]').forEach(el => el.addEventListener('click', closeCardModal));
+  $('#f-checklist-add').addEventListener('submit', onAddChecklistItem);
+  $('#f-delete').addEventListener('click', onDeleteCardFromModal);
+
+  $('#f-title').addEventListener('input', () => {
+    const card = modalCard();
+    if (!card) return;
+    card.text = $('#f-title').value;
+    scheduleSave();
+  });
+  $('#f-desc').addEventListener('input', () => {
+    const card = modalCard();
+    if (!card) return;
+    card.description = $('#f-desc').value;
+    scheduleSave();
+  });
+  $('#f-priority').addEventListener('change', () => {
+    const card = modalCard();
+    if (!card) return;
+    card.priority = $('#f-priority').value || null;
+    scheduleSave();
+  });
+  $('#f-difficulty').addEventListener('change', () => {
+    const card = modalCard();
+    if (!card) return;
+    card.difficulty = $('#f-difficulty').value || null;
+    scheduleSave();
+  });
+
+  // Fiabilité de la sauvegarde
+  $('#btn-retry-save').addEventListener('click', doSave);
+
+  // Dernier rempart : empêcher de quitter/rafraîchir avec du travail non enregistré.
+  window.addEventListener('beforeunload', (e) => {
+    if (!hasUnsavedChanges) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
 }
 
 /* ---------- Démarrage ---------- */
