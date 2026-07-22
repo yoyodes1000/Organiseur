@@ -354,33 +354,43 @@ const driveStorage = {
 
   /* --- Interface de stockage --- */
 
-  /** Requête légère : le fichier a-t-il bougé ? Renvoie { version }. */
+  /**
+   * Requête légère : le fichier a-t-il bougé ? Renvoie { version }.
+   *
+   * On s'appuie sur `md5Checksum` (empreinte du CONTENU du fichier), et non sur
+   * le champ `version` de Drive : ce dernier s'incrémente aussi sur des
+   * changements internes/de métadonnées, ce qui déclencherait de faux conflits
+   * après chaque écriture. `md5Checksum` ne change que si le contenu change —
+   * exactement la sémantique du `md5_file` de l'API PHP.
+   */
   async version() {
     if (!this.fileId) return { version: null };
-    const res = await this.authFetch(`${this.filesUrl}/${this.fileId}?fields=version`);
+    const res = await this.authFetch(`${this.filesUrl}/${this.fileId}?fields=md5Checksum`);
     if (!res.ok) throw new Error('Version indisponible');
-    const { version } = await res.json();
-    return { version };
+    const { md5Checksum } = await res.json();
+    return { version: md5Checksum };
   },
 
   /** Renvoie { version, data }. */
   async load() {
     if (!this.fileId) return { version: null, data: { version: 1, boards: [] } };
-    // Métadonnée (version) et contenu (média) en parallèle.
+    // Empreinte du contenu (métadonnée) et contenu (média) en parallèle.
     const [metaRes, mediaRes] = await Promise.all([
-      this.authFetch(`${this.filesUrl}/${this.fileId}?fields=version`),
+      this.authFetch(`${this.filesUrl}/${this.fileId}?fields=md5Checksum`),
       this.authFetch(`${this.filesUrl}/${this.fileId}?alt=media`),
     ]);
     if (!metaRes.ok || !mediaRes.ok) throw new Error('Chargement impossible');
-    const { version } = await metaRes.json();
+    const { md5Checksum } = await metaRes.json();
     const data = await mediaRes.json();
-    return { version, data };
+    return { version: md5Checksum, data };
   },
 
   /**
-   * Écrit l'état si la version connue est toujours d'actualité. Drive n'a pas
-   * d'écriture conditionnelle : on relit la version, on compare, puis on écrit
-   * — même sémantique que l'API PHP. Une version périmée lève une erreur `isConflict`.
+   * Écrit l'état si l'empreinte connue est toujours d'actualité. Drive n'a pas
+   * d'écriture conditionnelle : on relit l'empreinte, on compare, puis on écrit
+   * — même sémantique que l'API PHP. Une empreinte périmée lève `isConflict`.
+   * Après l'écriture, on renvoie l'empreinte du contenu écrit : c'est elle que
+   * la surveillance relira, donc pas de faux conflit au tour suivant.
    * (Fenêtre de concurrence résiduelle assumée : le modèle « dernier arrivé
    * recharge » et la surveillance périodique rattrapent les rares collisions.)
    */
@@ -392,7 +402,7 @@ const driveStorage = {
       throw conflict;
     }
     const res = await this.authFetch(
-      `${this.uploadUrl}/${this.fileId}?uploadType=media&fields=version`,
+      `${this.uploadUrl}/${this.fileId}?uploadType=media&fields=md5Checksum`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -400,7 +410,9 @@ const driveStorage = {
       },
     );
     if (!res.ok) throw new Error('Sauvegarde impossible');
-    const { version } = await res.json();
+    const body = await res.json();
+    // Filet : si la réponse d'upload n'inclut pas l'empreinte, on la relit.
+    const version = body.md5Checksum || (await this.version()).version;
     return { version };
   },
 };
@@ -1214,6 +1226,10 @@ function showConnect() {
   $('#view-connect').hidden = false;
   $('#btn-home').hidden = true;
   $('#btn-export').hidden = true; // rien à exporter tant qu'aucun tableau n'est chargé
+  // Un fichier est déjà mémorisé sur cet appareil ? On masque « Créer », pour
+  // éviter qu'un clic de trop ne fasse pointer l'app vers un fichier vide neuf.
+  // La création n'est proposée qu'au tout premier usage.
+  $('#btn-connect-new').hidden = Boolean(storage.fileId);
   $('#btn-connect').focus();
 }
 
@@ -1230,8 +1246,18 @@ async function onConnect(createNew) {
   errEl.hidden = true;
   buttons.forEach(b => { b.disabled = true; });
   try {
-    if (createNew) await storage.createFile();
-    else await storage.connect();
+    if (createNew) {
+      // Garde-fou : ne jamais abandonner un fichier existant sans accord explicite.
+      if (storage.fileId &&
+          !confirm('Un tableau est déjà enregistré sur ce Drive. En créer un nouveau ' +
+                   'fera pointer l\'application vers un fichier vide (l\'ancien n\'est pas ' +
+                   'supprimé). Continuer ?')) {
+        return;
+      }
+      await storage.createFile();
+    } else {
+      await storage.connect();
+    }
     await loadAndShow();
   } catch (e) {
     console.error(e);
