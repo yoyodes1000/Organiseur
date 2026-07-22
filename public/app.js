@@ -4,8 +4,6 @@
    Organiseur — logique côté navigateur (sans dépendance)
    ============================================================ */
 
-const API = 'api.php';
-
 /** Palette d'étiquettes disponible sur chaque tableau (noms personnalisables). */
 const LABEL_PALETTE = [
   { id: 'lb_green',  color: 'green',  defaultName: 'Verte'    },
@@ -120,40 +118,61 @@ function difficultyLabel(value) {
   return found ? found.label : '';
 }
 
-/* ---------- API / sauvegarde ---------- */
-/** Renvoie { version, data }. */
-async function apiLoad() {
-  const res = await fetch(`${API}?action=load`);
-  if (!res.ok) throw new Error('Chargement impossible');
-  return res.json();
-}
-
-/** Requête légère : sert uniquement à savoir si le fichier a bougé. */
-async function apiVersion() {
-  const res = await fetch(`${API}?action=version`);
-  if (!res.ok) throw new Error('Version indisponible');
-  return res.json();
-}
-
+/* ---------- Couche de stockage ---------- */
 /**
- * Envoie l'état accompagné de la version connue. Le serveur refuse l'écriture
- * si le fichier a changé depuis : l'erreur porte alors `isConflict`.
+ * Interface de stockage : découple l'application de sa source de données.
+ * Chaque implémentation expose trois opérations —
+ *   load()                   -> { version, data }
+ *   version()                -> { version }            (requête légère : le fichier a-t-il bougé ?)
+ *   save(data, knownVersion) -> { version }            (rejet si `knownVersion` est périmé)
+ * Une sauvegarde refusée pour cause de version dépassée lève une erreur `isConflict`.
+ *
+ * `phpStorage` parle à l'API PHP locale (api.php). Une future implémentation
+ * `driveStorage` (Google Drive) exposera la même interface : seule la ligne
+ * `const storage = …` en dessous changera, sans toucher au reste de l'app.
  */
-async function apiSave(data) {
-  const res = await fetch(`${API}?action=save`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ version: knownVersion, data }),
-  });
+const phpStorage = {
+  endpoint: 'api.php',
 
-  if (res.status === CONFLICT_STATUS) {
-    const conflict = new Error('Le fichier a été modifié ailleurs');
-    conflict.isConflict = true;
-    throw conflict;
-  }
-  if (!res.ok) throw new Error('Sauvegarde impossible');
-  return res.json();
-}
+  /** Renvoie { version, data }. */
+  async load() {
+    const res = await fetch(`${this.endpoint}?action=load`);
+    if (!res.ok) throw new Error('Chargement impossible');
+    return res.json();
+  },
+
+  /** Requête légère : sert uniquement à savoir si le fichier a bougé. */
+  async version() {
+    const res = await fetch(`${this.endpoint}?action=version`);
+    if (!res.ok) throw new Error('Version indisponible');
+    return res.json();
+  },
+
+  /**
+   * Envoie l'état accompagné de la version connue. Le serveur refuse l'écriture
+   * si le fichier a changé depuis : l'erreur porte alors `isConflict`.
+   */
+  async save(data, knownVersion) {
+    const res = await fetch(`${this.endpoint}?action=save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: knownVersion, data }),
+    });
+
+    if (res.status === CONFLICT_STATUS) {
+      const conflict = new Error('Le fichier a été modifié ailleurs');
+      conflict.isConflict = true;
+      throw conflict;
+    }
+    if (!res.ok) throw new Error('Sauvegarde impossible');
+    return res.json();
+  },
+};
+
+/** Implémentation de stockage active. En Phase 2, on basculera sur driveStorage. */
+const storage = phpStorage;
+
+/* ---------- Indicateur de sauvegarde ---------- */
 
 function setSaveState(text, cls = '') {
   const el = $('#save-state');
@@ -172,7 +191,7 @@ async function doSave() {
   clearTimeout(retryTimer);
   try {
     setSaveState('Enregistrement…', 'pending');
-    const { version } = await apiSave(state);
+    const { version } = await storage.save(state, knownVersion);
     knownVersion = version;
     hasUnsavedChanges = false;
     $('#save-error').hidden = true;
@@ -211,7 +230,7 @@ function isBusy() {
 /** Recharge l'état depuis le disque, en abandonnant les modifications locales. */
 async function reloadFromServer() {
   try {
-    const { version, data } = await apiLoad();
+    const { version, data } = await storage.load();
     knownVersion = version;
     state = (data && Array.isArray(data.boards)) ? data : { version: 1, boards: [] };
     hasUnsavedChanges = false;
@@ -233,7 +252,7 @@ async function reloadFromServer() {
 async function checkForExternalChanges() {
   if (document.hidden) return; // onglet en arrière-plan : rien à rafraîchir
   try {
-    const { version } = await apiVersion();
+    const { version } = await storage.version();
     if (version === knownVersion) return;
 
     // Le fichier a changé ailleurs : on ne recharge d'office que si rien
@@ -946,7 +965,7 @@ function setupEvents() {
 async function init() {
   setupEvents();
   try {
-    const { version, data } = await apiLoad();
+    const { version, data } = await storage.load();
     knownVersion = version;
     state = (data && Array.isArray(data.boards)) ? data : { version: 1, boards: [] };
   } catch (e) {
