@@ -42,6 +42,22 @@
     <div id="board" class="board"></div>
   </main>
 
+  <!-- Vue Connexion : n'apparaît qu'en mode Google Drive, tant qu'on n'est pas connecté -->
+  <main id="view-connect" class="view" hidden>
+    <div class="connect">
+      <h2 class="connect__heading">Organiseur familial</h2>
+      <p class="connect__text">
+        Vos tableaux sont enregistrés sur votre Google Drive. Connectez-vous pour
+        les consulter et les modifier depuis n'importe quel appareil.
+      </p>
+      <div class="connect__actions">
+        <button type="button" id="btn-connect" class="btn btn--primary">Se connecter à Google Drive</button>
+        <button type="button" id="btn-connect-new" class="btn btn--secondary">Créer un nouveau tableau</button>
+      </div>
+      <p id="connect-error" class="connect__error" role="alert" hidden></p>
+    </div>
+  </main>
+
   <!-- Modale de détail d'une carte -->
   <div id="card-modal" class="modal" hidden>
     <div class="modal__backdrop" data-modal-close></div>
@@ -111,6 +127,10 @@
     </div>
   </div>
 
+  <!-- Bibliothèques Google : jeton OAuth (Identity Services) et sélecteur de fichier (Picker).
+       Chargées depuis le CDN Google ; inertes tant que le mode Drive n'est pas activé. -->
+  <script src="https://accounts.google.com/gsi/client"></script>
+  <script src="https://apis.google.com/js/api.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
