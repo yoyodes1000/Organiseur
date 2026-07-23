@@ -299,19 +299,29 @@ const driveStorage = {
     return this.pickerReady;
   },
 
-  /** Ouvre le Google Picker pour choisir un board.json existant sur le Drive. */
+  /**
+   * Ouvre le Google Picker pour choisir un board.json existant. Deux onglets :
+   * « Mon Drive » (pour le propriétaire du fichier) et « Partagés avec moi »
+   * — ce dernier est indispensable à la famille, à qui le fichier est partagé
+   * sans qu'elle le possède.
+   */
   async pickFile() {
     const token = await this.ensureToken(true);
     await this.loadPicker();
     return new Promise((resolve, reject) => {
-      const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
+      const myDrive = new google.picker.DocsView(google.picker.ViewId.DOCS)
         .setMimeTypes('application/json')
+        .setMode(google.picker.DocsViewMode.LIST);
+      const sharedWithMe = new google.picker.DocsView(google.picker.ViewId.DOCS)
+        .setMimeTypes('application/json')
+        .setOwnedByMe(false)
         .setMode(google.picker.DocsViewMode.LIST);
       const picker = new google.picker.PickerBuilder()
         .setAppId(DRIVE_APP_ID)
         .setOAuthToken(token)
         .setDeveloperKey(DRIVE_API_KEY)
-        .addView(view)
+        .addView(myDrive)
+        .addView(sharedWithMe)
         .setCallback((data) => {
           const action = data[google.picker.Response.ACTION];
           if (action === google.picker.Action.PICKED) {
