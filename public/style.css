@@ -127,6 +127,24 @@ body.modal-open { overflow: hidden; }
 /* ---------- Vues ---------- */
 .view { flex: 1 1 auto; overflow: auto; }
 
+/* ---------- Écran de connexion (mode Drive) ---------- */
+.connect {
+  max-width: 460px;
+  margin: 0 auto;
+  padding: 48px 24px;
+  text-align: center;
+}
+.connect__heading { margin: 0 0 12px; }
+.connect__text { color: var(--muted); line-height: 1.5; margin: 0 0 24px; }
+.connect__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: stretch;
+}
+.connect__actions .btn { width: 100%; }
+.connect__error { color: var(--danger); margin: 20px 0 0; }
+
 /* ---------- Accueil ---------- */
 .home { padding: 24px; max-width: 1100px; margin: 0 auto; }
 .home__heading { margin: 0 0 16px; }

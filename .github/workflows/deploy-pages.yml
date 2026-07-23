@@ -1,0 +1,43 @@
+name: Déployer sur GitHub Pages
+
+# La production est servie par GitHub Pages depuis la branche `production`,
+# conformément au modèle d'environnements du CLAUDE.md. Déclenchement manuel
+# possible pour rejouer un déploiement sans nouveau commit.
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+# Droits minimaux nécessaires au déploiement Pages (moindre privilège).
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Un seul déploiement à la fois ; on annule celui en cours si un nouveau arrive.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Configurer Pages
+        uses: actions/configure-pages@v5
+
+      # On ne publie que le dossier statique de l'application.
+      - name: Empaqueter public/
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Déployer
+        id: deployment
+        uses: actions/deploy-pages@v4
