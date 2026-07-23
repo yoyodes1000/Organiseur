@@ -1296,3 +1296,12 @@ async function init() {
 }
 
 document.addEventListener('DOMContentLoaded', init);
+
+/* ---------- Service worker (PWA installable) ---------- */
+// Enregistré après le chargement pour ne pas concurrencer le démarrage de l'app.
+// Un échec (ex. contexte non sécurisé) n'empêche pas l'app de fonctionner.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch((e) => console.error('Service worker :', e));
+  });
+}

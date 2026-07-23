@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Organiseur</title>
   <link rel="stylesheet" href="style.css">
+
+  <!-- PWA : installable sur l'écran d'accueil, fenêtre standalone -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#0079bf">
+  <meta name="mobile-web-app-capable" content="yes">
+  <!-- iOS ne lit pas le manifeste : on lui donne l'icône et les métas dédiées -->
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Organiseur">
 </head>
 <body>
   <header class="topbar">
