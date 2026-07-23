@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Organiseur</title>
   <link rel="stylesheet" href="style.css">
+
+  <!-- PWA : installable sur l'écran d'accueil, fenêtre standalone -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#0079bf">
+  <meta name="mobile-web-app-capable" content="yes">
+  <!-- iOS ne lit pas le manifeste : on lui donne l'icône et les métas dédiées -->
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Organiseur">
 </head>
 <body>
   <header class="topbar">
@@ -40,6 +50,22 @@
   <!-- Vue Tableau : colonnes + cartes -->
   <main id="view-board" class="view" hidden>
     <div id="board" class="board"></div>
+  </main>
+
+  <!-- Vue Connexion : n'apparaît qu'en mode Google Drive, tant qu'on n'est pas connecté -->
+  <main id="view-connect" class="view" hidden>
+    <div class="connect">
+      <h2 class="connect__heading">Organiseur familial</h2>
+      <p class="connect__text">
+        Vos tableaux sont enregistrés sur votre Google Drive. Connectez-vous pour
+        les consulter et les modifier depuis n'importe quel appareil.
+      </p>
+      <div class="connect__actions">
+        <button type="button" id="btn-connect" class="btn btn--primary">Se connecter à Google Drive</button>
+        <button type="button" id="btn-connect-new" class="btn btn--secondary">Créer un nouveau tableau</button>
+      </div>
+      <p id="connect-error" class="connect__error" role="alert" hidden></p>
+    </div>
   </main>
 
   <!-- Modale de détail d'une carte -->
@@ -111,6 +137,10 @@
     </div>
   </div>
 
+  <!-- Bibliothèques Google : jeton OAuth (Identity Services) et sélecteur de fichier (Picker).
+       Chargées depuis le CDN Google ; inertes tant que le mode Drive n'est pas activé. -->
+  <script src="https://accounts.google.com/gsi/client"></script>
+  <script src="https://apis.google.com/js/api.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -4,8 +4,6 @@
    Organiseur — logique côté navigateur (sans dépendance)
    ============================================================ */
 
-const API = 'api.php';
-
 /** Palette d'étiquettes disponible sur chaque tableau (noms personnalisables). */
 const LABEL_PALETTE = [
   { id: 'lb_green',  color: 'green',  defaultName: 'Verte'    },
@@ -120,40 +118,309 @@ function difficultyLabel(value) {
   return found ? found.label : '';
 }
 
-/* ---------- API / sauvegarde ---------- */
-/** Renvoie { version, data }. */
-async function apiLoad() {
-  const res = await fetch(`${API}?action=load`);
-  if (!res.ok) throw new Error('Chargement impossible');
-  return res.json();
-}
+/* ---------- Couche de stockage ---------- */
+/**
+ * Interface de stockage : découple l'application de sa source de données.
+ * Chaque implémentation expose trois opérations —
+ *   load()                   -> { version, data }
+ *   version()                -> { version }            (requête légère : le fichier a-t-il bougé ?)
+ *   save(data, knownVersion) -> { version }            (rejet si `knownVersion` est périmé)
+ * Une sauvegarde refusée pour cause de version dépassée lève une erreur `isConflict`.
+ *
+ * `phpStorage` parle à l'API PHP locale (api.php). Une future implémentation
+ * `driveStorage` (Google Drive) exposera la même interface : seule la ligne
+ * `const storage = …` en dessous changera, sans toucher au reste de l'app.
+ */
+const phpStorage = {
+  endpoint: 'api.php',
 
-/** Requête légère : sert uniquement à savoir si le fichier a bougé. */
-async function apiVersion() {
-  const res = await fetch(`${API}?action=version`);
-  if (!res.ok) throw new Error('Version indisponible');
-  return res.json();
-}
+  /** Renvoie { version, data }. */
+  async load() {
+    const res = await fetch(`${this.endpoint}?action=load`);
+    if (!res.ok) throw new Error('Chargement impossible');
+    return res.json();
+  },
+
+  /** Requête légère : sert uniquement à savoir si le fichier a bougé. */
+  async version() {
+    const res = await fetch(`${this.endpoint}?action=version`);
+    if (!res.ok) throw new Error('Version indisponible');
+    return res.json();
+  },
+
+  /**
+   * Envoie l'état accompagné de la version connue. Le serveur refuse l'écriture
+   * si le fichier a changé depuis : l'erreur porte alors `isConflict`.
+   */
+  async save(data, knownVersion) {
+    const res = await fetch(`${this.endpoint}?action=save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: knownVersion, data }),
+    });
+
+    if (res.status === CONFLICT_STATUS) {
+      const conflict = new Error('Le fichier a été modifié ailleurs');
+      conflict.isConflict = true;
+      throw conflict;
+    }
+    if (!res.ok) throw new Error('Sauvegarde impossible');
+    return res.json();
+  },
+};
+
+/* ---------- Configuration Google Drive ---------- */
+/**
+ * Identifiants publics de l'application Google Cloud « Organiseur Familial ».
+ * Ce ne sont PAS des secrets : un Client ID OAuth et une clé API destinés au
+ * navigateur sont conçus pour être visibles côté front. Leur usage est verrouillé
+ * côté Google par la liste des origines JavaScript autorisées (et le référent HTTP
+ * pour la clé) — un tiers ne peut pas s'en servir depuis un autre domaine.
+ */
+const DRIVE_CLIENT_ID = '506223302039-4atirr5hdmfh0kl3bgaf6otbg0512u6h.apps.googleusercontent.com';
+const DRIVE_API_KEY   = 'AIzaSyBiDlvxefvbf2PJ_wcWYEtGGSoZwS44MNc';
+const DRIVE_APP_ID    = '506223302039';
+const DRIVE_SCOPE     = 'https://www.googleapis.com/auth/drive.file';
+
+/** Nom donné au fichier créé sur le Drive pour un nouveau tableau. */
+const DRIVE_FILE_NAME = 'organiseur-board.json';
+
+/** Clé localStorage où l'on retient le fichier choisi (mémorisé par appareil). */
+const DRIVE_FILE_ID_KEY = 'organiseur.driveFileId';
+
+/** Marge avant expiration en-deçà de laquelle on renouvelle le jeton (60 s). */
+const TOKEN_REFRESH_MARGIN_MS = 60_000;
 
 /**
- * Envoie l'état accompagné de la version connue. Le serveur refuse l'écriture
- * si le fichier a changé depuis : l'erreur porte alors `isConflict`.
+ * `driveStorage` — même interface que `phpStorage` (load / version / save), mais
+ * les données vivent dans un fichier JSON du Google Drive de l'utilisateur.
+ *
+ * Deux mécanismes propres à Drive s'ajoutent :
+ *  - l'authentification (jeton OAuth obtenu via Google Identity Services) ;
+ *  - le choix du fichier (Google Picker) ou sa création la première fois.
+ * Comme un jeton et le Picker ouvrent des fenêtres, ils exigent un geste de
+ * l'utilisateur : d'où l'écran de connexion, branché dans `init()`.
  */
-async function apiSave(data) {
-  const res = await fetch(`${API}?action=save`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ version: knownVersion, data }),
-  });
+const driveStorage = {
+  // Signale à init() qu'un écran de connexion doit précéder le chargement.
+  needsConnection: true,
 
-  if (res.status === CONFLICT_STATUS) {
-    const conflict = new Error('Le fichier a été modifié ailleurs');
-    conflict.isConflict = true;
-    throw conflict;
-  }
-  if (!res.ok) throw new Error('Sauvegarde impossible');
-  return res.json();
-}
+  filesUrl:  'https://www.googleapis.com/drive/v3/files',
+  uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files',
+
+  tokenClient: null,
+  accessToken: null,
+  tokenExpiresAt: 0,
+  fileId: localStorage.getItem(DRIVE_FILE_ID_KEY) || null,
+  pickerReady: null,
+  _tokenResolve: null,
+  _tokenReject: null,
+
+  /** Prêt à lire/écrire : un jeton valable et un fichier désigné. */
+  connected() {
+    return Boolean(this.accessToken && this.fileId);
+  },
+
+  setFileId(id) {
+    this.fileId = id;
+    localStorage.setItem(DRIVE_FILE_ID_KEY, id);
+  },
+
+  /* --- Authentification (Google Identity Services) --- */
+
+  /** Dénoue la promesse de jeton en cours, dans un sens ou dans l'autre. */
+  _settleToken(ok, value) {
+    const resolve = this._tokenResolve;
+    const reject = this._tokenReject;
+    this._tokenResolve = this._tokenReject = null;
+    if (ok) { if (resolve) resolve(value); }
+    else if (reject) reject(value);
+  },
+
+  _initTokenClient() {
+    if (this.tokenClient) return;
+    if (!window.google || !google.accounts || !google.accounts.oauth2) {
+      throw new Error('Google Identity Services non chargé.');
+    }
+    this.tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: DRIVE_CLIENT_ID,
+      scope: DRIVE_SCOPE,
+      callback: (resp) => {
+        if (resp && resp.access_token) {
+          this.accessToken = resp.access_token;
+          this.tokenExpiresAt = Date.now() + Number(resp.expires_in) * 1000;
+          this._settleToken(true, this.accessToken);
+        } else {
+          this._settleToken(false, new Error(resp && resp.error ? resp.error : 'Jeton refusé.'));
+        }
+      },
+      error_callback: (err) => {
+        this._settleToken(false, new Error(err && err.type ? err.type : 'Connexion interrompue.'));
+      },
+    });
+  },
+
+  /**
+   * Renvoie un jeton d'accès valable. `interactive` autorise l'affichage d'une
+   * fenêtre Google (choix du compte / consentement) : à réserver aux actions
+   * déclenchées par un clic. En arrière-plan on tente un renouvellement silencieux.
+   */
+  async ensureToken(interactive = false) {
+    if (this.accessToken && Date.now() < this.tokenExpiresAt - TOKEN_REFRESH_MARGIN_MS) {
+      return this.accessToken;
+    }
+    this._initTokenClient();
+    return new Promise((resolve, reject) => {
+      this._tokenResolve = resolve;
+      this._tokenReject = reject;
+      this.tokenClient.requestAccessToken({ prompt: interactive ? '' : 'none' });
+    });
+  },
+
+  /** Requête Drive authentifiée : ajoute l'en-tête Bearer au jeton courant. */
+  async authFetch(url, options = {}) {
+    const token = await this.ensureToken();
+    const headers = Object.assign({}, options.headers, { Authorization: `Bearer ${token}` });
+    return fetch(url, Object.assign({}, options, { headers }));
+  },
+
+  /* --- Sélection / création du fichier --- */
+
+  /** Charge le module Picker (une seule fois) au-dessus de gapi. */
+  async loadPicker() {
+    if (this.pickerReady) return this.pickerReady;
+    this.pickerReady = new Promise((resolve, reject) => {
+      if (!window.gapi) { reject(new Error('API Google (gapi) non chargée.')); return; }
+      gapi.load('picker', {
+        callback: resolve,
+        onerror: () => reject(new Error('Chargement du sélecteur impossible.')),
+      });
+    });
+    return this.pickerReady;
+  },
+
+  /** Ouvre le Google Picker pour choisir un board.json existant sur le Drive. */
+  async pickFile() {
+    const token = await this.ensureToken(true);
+    await this.loadPicker();
+    return new Promise((resolve, reject) => {
+      const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
+        .setMimeTypes('application/json')
+        .setMode(google.picker.DocsViewMode.LIST);
+      const picker = new google.picker.PickerBuilder()
+        .setAppId(DRIVE_APP_ID)
+        .setOAuthToken(token)
+        .setDeveloperKey(DRIVE_API_KEY)
+        .addView(view)
+        .setCallback((data) => {
+          const action = data[google.picker.Response.ACTION];
+          if (action === google.picker.Action.PICKED) {
+            const id = data[google.picker.Response.DOCUMENTS][0][google.picker.Document.ID];
+            this.setFileId(id);
+            resolve(id);
+          } else if (action === google.picker.Action.CANCEL) {
+            reject(new Error('Sélection annulée.'));
+          }
+        })
+        .build();
+      picker.setVisible(true);
+    });
+  },
+
+  /** Crée un board.json vide sur le Drive et le retient comme fichier actif. */
+  async createFile() {
+    const token = await this.ensureToken(true);
+    const metadata = { name: DRIVE_FILE_NAME, mimeType: 'application/json' };
+    const body = new FormData();
+    body.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+    body.append('file', new Blob([JSON.stringify({ version: 1, boards: [] })], { type: 'application/json' }));
+
+    const res = await fetch(`${this.uploadUrl}?uploadType=multipart&fields=id`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body,
+    });
+    if (!res.ok) throw new Error('Création du fichier impossible.');
+    const { id } = await res.json();
+    this.setFileId(id);
+    return id;
+  },
+
+  /** Auth + désignation d'un fichier (Picker si aucun n'est encore mémorisé). */
+  async connect() {
+    await this.ensureToken(true);
+    if (!this.fileId) await this.pickFile();
+  },
+
+  /* --- Interface de stockage --- */
+
+  /**
+   * Requête légère : le fichier a-t-il bougé ? Renvoie { version }.
+   *
+   * On s'appuie sur `md5Checksum` (empreinte du CONTENU du fichier), et non sur
+   * le champ `version` de Drive : ce dernier s'incrémente aussi sur des
+   * changements internes/de métadonnées, ce qui déclencherait de faux conflits
+   * après chaque écriture. `md5Checksum` ne change que si le contenu change —
+   * exactement la sémantique du `md5_file` de l'API PHP.
+   */
+  async version() {
+    if (!this.fileId) return { version: null };
+    const res = await this.authFetch(`${this.filesUrl}/${this.fileId}?fields=md5Checksum`);
+    if (!res.ok) throw new Error('Version indisponible');
+    const { md5Checksum } = await res.json();
+    return { version: md5Checksum };
+  },
+
+  /** Renvoie { version, data }. */
+  async load() {
+    if (!this.fileId) return { version: null, data: { version: 1, boards: [] } };
+    // Empreinte du contenu (métadonnée) et contenu (média) en parallèle.
+    const [metaRes, mediaRes] = await Promise.all([
+      this.authFetch(`${this.filesUrl}/${this.fileId}?fields=md5Checksum`),
+      this.authFetch(`${this.filesUrl}/${this.fileId}?alt=media`),
+    ]);
+    if (!metaRes.ok || !mediaRes.ok) throw new Error('Chargement impossible');
+    const { md5Checksum } = await metaRes.json();
+    const data = await mediaRes.json();
+    return { version: md5Checksum, data };
+  },
+
+  /**
+   * Écrit l'état si l'empreinte connue est toujours d'actualité. Drive n'a pas
+   * d'écriture conditionnelle : on relit l'empreinte, on compare, puis on écrit
+   * — même sémantique que l'API PHP. Une empreinte périmée lève `isConflict`.
+   * Après l'écriture, on renvoie l'empreinte du contenu écrit : c'est elle que
+   * la surveillance relira, donc pas de faux conflit au tour suivant.
+   * (Fenêtre de concurrence résiduelle assumée : le modèle « dernier arrivé
+   * recharge » et la surveillance périodique rattrapent les rares collisions.)
+   */
+  async save(data, knownVersion) {
+    const { version: current } = await this.version();
+    if (current !== knownVersion) {
+      const conflict = new Error('Le fichier a été modifié ailleurs');
+      conflict.isConflict = true;
+      throw conflict;
+    }
+    const res = await this.authFetch(
+      `${this.uploadUrl}/${this.fileId}?uploadType=media&fields=md5Checksum`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      },
+    );
+    if (!res.ok) throw new Error('Sauvegarde impossible');
+    const body = await res.json();
+    // Filet : si la réponse d'upload n'inclut pas l'empreinte, on la relit.
+    const version = body.md5Checksum || (await this.version()).version;
+    return { version };
+  },
+};
+
+/** Implémentation de stockage active. */
+const storage = driveStorage;
+
+/* ---------- Indicateur de sauvegarde ---------- */
 
 function setSaveState(text, cls = '') {
   const el = $('#save-state');
@@ -172,7 +439,7 @@ async function doSave() {
   clearTimeout(retryTimer);
   try {
     setSaveState('Enregistrement…', 'pending');
-    const { version } = await apiSave(state);
+    const { version } = await storage.save(state, knownVersion);
     knownVersion = version;
     hasUnsavedChanges = false;
     $('#save-error').hidden = true;
@@ -211,7 +478,7 @@ function isBusy() {
 /** Recharge l'état depuis le disque, en abandonnant les modifications locales. */
 async function reloadFromServer() {
   try {
-    const { version, data } = await apiLoad();
+    const { version, data } = await storage.load();
     knownVersion = version;
     state = (data && Array.isArray(data.boards)) ? data : { version: 1, boards: [] };
     hasUnsavedChanges = false;
@@ -233,7 +500,7 @@ async function reloadFromServer() {
 async function checkForExternalChanges() {
   if (document.hidden) return; // onglet en arrière-plan : rien à rafraîchir
   try {
-    const { version } = await apiVersion();
+    const { version } = await storage.version();
     if (version === knownVersion) return;
 
     // Le fichier a changé ailleurs : on ne recharge d'office que si rien
@@ -255,9 +522,11 @@ function startWatching() {
 /* ---------- Navigation entre vues ---------- */
 function showHome() {
   currentBoardId = null;
+  $('#view-connect').hidden = true;
   $('#view-board').hidden = true;
   $('#view-home').hidden = false;
   $('#btn-home').hidden = true;
+  $('#btn-export').hidden = false;
   $('#app-title').textContent = 'Organiseur';
   renderHome();
 }
@@ -266,9 +535,11 @@ function openBoard(id) {
   const board = state.boards.find(b => b.id === id);
   if (!board) return;
   currentBoardId = id;
+  $('#view-connect').hidden = true;
   $('#view-home').hidden = true;
   $('#view-board').hidden = false;
   $('#btn-home').hidden = false;
+  $('#btn-export').hidden = false;
   $('#app-title').textContent = board.title;
   renderBoard();
 }
@@ -859,6 +1130,12 @@ function setupEvents() {
   $('#btn-home').addEventListener('click', showHome);
   $('#btn-export').addEventListener('click', onExport);
 
+  // Écran de connexion Google Drive (présent uniquement en mode Drive)
+  const btnConnect = $('#btn-connect');
+  if (btnConnect) btnConnect.addEventListener('click', () => onConnect(false));
+  const btnConnectNew = $('#btn-connect-new');
+  if (btnConnectNew) btnConnectNew.addEventListener('click', () => onConnect(true));
+
   // Accueil (délégation)
   gridEl.addEventListener('click', (e) => {
     const open = e.target.closest('.board-card__open');
@@ -942,11 +1219,59 @@ function setupEvents() {
   });
 }
 
-/* ---------- Démarrage ---------- */
-async function init() {
-  setupEvents();
+/* ---------- Écran de connexion (mode Drive) ---------- */
+function showConnect() {
+  $('#view-home').hidden = true;
+  $('#view-board').hidden = true;
+  $('#view-connect').hidden = false;
+  $('#btn-home').hidden = true;
+  $('#btn-export').hidden = true; // rien à exporter tant qu'aucun tableau n'est chargé
+  // Un fichier est déjà mémorisé sur cet appareil ? On masque « Créer », pour
+  // éviter qu'un clic de trop ne fasse pointer l'app vers un fichier vide neuf.
+  // La création n'est proposée qu'au tout premier usage.
+  $('#btn-connect-new').hidden = Boolean(storage.fileId);
+  $('#btn-connect').focus();
+}
+
+/** Message d'erreur lisible pour l'écran de connexion. */
+function connectErrorMessage(e) {
+  if (e && e.message === 'Sélection annulée.') return 'Aucun fichier sélectionné.';
+  return 'La connexion à Google Drive a échoué. Vérifiez votre connexion, puis réessayez.';
+}
+
+/** Suite de l'écran de connexion : `createNew` crée un tableau au lieu d'en choisir un. */
+async function onConnect(createNew) {
+  const errEl = $('#connect-error');
+  const buttons = $$('#view-connect button');
+  errEl.hidden = true;
+  buttons.forEach(b => { b.disabled = true; });
   try {
-    const { version, data } = await apiLoad();
+    if (createNew) {
+      // Garde-fou : ne jamais abandonner un fichier existant sans accord explicite.
+      if (storage.fileId &&
+          !confirm('Un tableau est déjà enregistré sur ce Drive. En créer un nouveau ' +
+                   'fera pointer l\'application vers un fichier vide (l\'ancien n\'est pas ' +
+                   'supprimé). Continuer ?')) {
+        return;
+      }
+      await storage.createFile();
+    } else {
+      await storage.connect();
+    }
+    await loadAndShow();
+  } catch (e) {
+    console.error(e);
+    errEl.textContent = connectErrorMessage(e);
+    errEl.hidden = false;
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+
+/* ---------- Démarrage ---------- */
+async function loadAndShow() {
+  try {
+    const { version, data } = await storage.load();
     knownVersion = version;
     state = (data && Array.isArray(data.boards)) ? data : { version: 1, boards: [] };
   } catch (e) {
@@ -958,4 +1283,25 @@ async function init() {
   startWatching();
 }
 
+async function init() {
+  setupEvents();
+  // En mode Drive, l'auth et le choix du fichier exigent un geste : on passe
+  // d'abord par l'écran de connexion. phpStorage n'a pas `needsConnection` et
+  // charge donc directement, comme avant.
+  if (storage.needsConnection && !storage.connected()) {
+    showConnect();
+    return;
+  }
+  await loadAndShow();
+}
+
 document.addEventListener('DOMContentLoaded', init);
+
+/* ---------- Service worker (PWA installable) ---------- */
+// Enregistré après le chargement pour ne pas concurrencer le démarrage de l'app.
+// Un échec (ex. contexte non sécurisé) n'empêche pas l'app de fonctionner.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch((e) => console.error('Service worker :', e));
+  });
+}
