@@ -356,10 +356,17 @@ const driveStorage = {
     return id;
   },
 
-  /** Auth + désignation d'un fichier (Picker si aucun n'est encore mémorisé). */
-  async connect() {
+  /**
+   * Auth + désignation d'un fichier.
+   *
+   * Le Picker s'ouvre dans deux cas : aucun fichier n'est encore mémorisé, ou
+   * l'utilisateur demande explicitement d'en changer. Sans cette seconde porte,
+   * un appareil ayant retenu un fichier n'aurait plus aucun moyen d'en désigner
+   * un autre — ni de se rattraper après avoir choisi le mauvais.
+   */
+  async connect({ choisirFichier = false } = {}) {
     await this.ensureToken(true);
-    if (!this.fileId) await this.pickFile();
+    if (choisirFichier || !this.fileId) await this.pickFile();
   },
 
   /* --- Interface de stockage --- */
@@ -1142,9 +1149,11 @@ function setupEvents() {
 
   // Écran de connexion Google Drive (présent uniquement en mode Drive)
   const btnConnect = $('#btn-connect');
-  if (btnConnect) btnConnect.addEventListener('click', () => onConnect(false));
+  if (btnConnect) btnConnect.addEventListener('click', () => onConnect('reprendre'));
   const btnConnectNew = $('#btn-connect-new');
-  if (btnConnectNew) btnConnectNew.addEventListener('click', () => onConnect(true));
+  if (btnConnectNew) btnConnectNew.addEventListener('click', () => onConnect('creer'));
+  const btnConnectPick = $('#btn-connect-pick');
+  if (btnConnectPick) btnConnectPick.addEventListener('click', () => onConnect('choisir'));
 
   // Accueil (délégation)
   gridEl.addEventListener('click', (e) => {
@@ -1236,10 +1245,13 @@ function showConnect() {
   $('#view-connect').hidden = false;
   $('#btn-home').hidden = true;
   $('#btn-export').hidden = true; // rien à exporter tant qu'aucun tableau n'est chargé
-  // Un fichier est déjà mémorisé sur cet appareil ? On masque « Créer », pour
-  // éviter qu'un clic de trop ne fasse pointer l'app vers un fichier vide neuf.
-  // La création n'est proposée qu'au tout premier usage.
-  $('#btn-connect-new').hidden = Boolean(storage.fileId);
+  // Les deux boutons secondaires s'excluent : au tout premier usage on propose
+  // de créer un tableau ; une fois un fichier mémorisé, on masque « Créer »
+  // (un clic de trop ferait pointer l'app vers un fichier vide neuf) et l'on
+  // propose « Changer », seul chemin restant vers le Picker.
+  const fichierMemorise = Boolean(storage.fileId);
+  $('#btn-connect-new').hidden = fichierMemorise;
+  $('#btn-connect-pick').hidden = !fichierMemorise;
   $('#btn-connect').focus();
 }
 
@@ -1249,24 +1261,31 @@ function connectErrorMessage(e) {
   return 'La connexion à Google Drive a échoué. Vérifiez votre connexion, puis réessayez.';
 }
 
-/** Suite de l'écran de connexion : `createNew` crée un tableau au lieu d'en choisir un. */
-async function onConnect(createNew) {
+/** Garde-fou : ne jamais abandonner un fichier existant sans accord explicite. */
+function creationAcceptee() {
+  if (!storage.fileId) return true;
+  return confirm('Un tableau est déjà enregistré sur ce Drive. En créer un nouveau ' +
+                 'fera pointer l\'application vers un fichier vide (l\'ancien n\'est pas ' +
+                 'supprimé). Continuer ?');
+}
+
+/**
+ * Suite de l'écran de connexion. Trois entrées possibles, désignées par leur
+ * nom plutôt que par un drapeau : reprendre le tableau connu de cet appareil
+ * (`reprendre`), en désigner un autre via le Picker (`choisir`), ou en créer
+ * un vide (`creer`).
+ */
+async function onConnect(action) {
   const errEl = $('#connect-error');
   const buttons = $$('#view-connect button');
   errEl.hidden = true;
   buttons.forEach(b => { b.disabled = true; });
   try {
-    if (createNew) {
-      // Garde-fou : ne jamais abandonner un fichier existant sans accord explicite.
-      if (storage.fileId &&
-          !confirm('Un tableau est déjà enregistré sur ce Drive. En créer un nouveau ' +
-                   'fera pointer l\'application vers un fichier vide (l\'ancien n\'est pas ' +
-                   'supprimé). Continuer ?')) {
-        return;
-      }
+    if (action === 'creer') {
+      if (!creationAcceptee()) return;
       await storage.createFile();
     } else {
-      await storage.connect();
+      await storage.connect({ choisirFichier: action === 'choisir' });
     }
     await loadAndShow();
   } catch (e) {
