@@ -24,7 +24,11 @@
     </div>
     <div class="topbar__right">
       <span id="save-state" class="save-state" role="status" aria-live="polite"></span>
+      <button id="btn-import" class="btn btn--topbar" title="Restaurer une sauvegarde JSON">Importer</button>
       <button id="btn-export" class="btn btn--topbar" title="Télécharger une sauvegarde JSON">Exporter</button>
+      <!-- Le sélecteur de fichier natif est laid et impossible à styler : on le
+           cache et c'est le bouton ci-dessus qui le déclenche. -->
+      <input type="file" id="file-import" accept="application/json,.json" hidden>
     </div>
   </header>
 
