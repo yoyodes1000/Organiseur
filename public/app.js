@@ -434,8 +434,20 @@ const driveStorage = {
   },
 };
 
-/** Implémentation de stockage active. */
-const storage = driveStorage;
+/**
+ * Implémentation de stockage active, choisie d'après l'origine qui sert la page.
+ *
+ * En local (`start.bat`), on travaille sur `data/board.json` via l'API PHP :
+ * pas de connexion Google à faire à chaque démarrage, et le fichier est
+ * consultable et modifiable directement sur le disque. Partout ailleurs
+ * (GitHub Pages, téléphone), c'est Google Drive.
+ *
+ * Conséquence à garder en tête : les deux copies sont indépendantes. Le pont
+ * entre elles, ce sont les boutons Exporter et Importer.
+ */
+const storage = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
+  ? phpStorage
+  : driveStorage;
 
 /* ---------- Indicateur de sauvegarde ---------- */
 
@@ -544,6 +556,7 @@ function showHome() {
   $('#view-home').hidden = false;
   $('#btn-home').hidden = true;
   $('#btn-export').hidden = false;
+  $('#btn-import').hidden = false;
   $('#app-title').textContent = 'Organiseur';
   renderHome();
 }
@@ -557,6 +570,7 @@ function openBoard(id) {
   $('#view-board').hidden = false;
   $('#btn-home').hidden = false;
   $('#btn-export').hidden = false;
+  $('#btn-import').hidden = false;
   $('#app-title').textContent = board.title;
   renderBoard();
 }
@@ -1139,6 +1153,69 @@ function onExport() {
   URL.revokeObjectURL(url);
 }
 
+/* ---------- Import ---------- */
+/**
+ * Pendant d'Exporter : réinjecte une sauvegarde dans le stockage actif. C'est
+ * aussi le seul pont entre les deux stockages — exporter depuis le poste local
+ * puis importer en mode Drive (ou l'inverse) fait passer le travail de l'un à
+ * l'autre.
+ */
+
+/**
+ * Un fichier importé remplace TOUT le contenu, et la sauvegarde automatique le
+ * grave aussitôt : on refuse donc tout ce qui n'a pas la forme attendue plutôt
+ * que de risquer d'écraser les tableaux par du vide.
+ */
+function estUneSauvegardeValide(data) {
+  return Boolean(data)
+    && typeof data === 'object'
+    && Array.isArray(data.boards)
+    && data.boards.every(b => b && typeof b.id === 'string' && Array.isArray(b.lists));
+}
+
+/** « 3 tableau(x), 14 carte(s) » — de quoi confirmer en connaissance de cause. */
+function resumeSauvegarde(data) {
+  const cartes = data.boards.reduce(
+    (total, b) => total + b.lists.reduce((n, l) => n + (l.cards ? l.cards.length : 0), 0), 0);
+  return `${data.boards.length} tableau(x), ${cartes} carte(s)`;
+}
+
+async function onImport(e) {
+  const fichier = e.target.files[0];
+  // Vider le champ tout de suite : sans ça, réimporter deux fois de suite le
+  // même fichier ne déclencherait pas de second événement `change`.
+  e.target.value = '';
+  if (!fichier) return;
+
+  let data;
+  try {
+    data = JSON.parse(await fichier.text());
+  } catch {
+    alert("Ce fichier n'est pas un JSON lisible.");
+    return;
+  }
+
+  if (!estUneSauvegardeValide(data)) {
+    alert("Ce fichier n'est pas une sauvegarde d'Organiseur.");
+    return;
+  }
+
+  const remplace = state.boards.length
+    ? `Vos ${resumeSauvegarde(state)} en place seront remplacés.\n\n`
+    : '';
+  if (!confirm(`Importer ${resumeSauvegarde(data)} ?\n\n${remplace}Cette action est irréversible.`)) {
+    return;
+  }
+
+  // La sauvegarde différée éventuellement en attente porte sur l'ancien état :
+  // on l'annule avant de la remplacer par une écriture immédiate.
+  clearTimeout(saveTimer);
+  state = data;
+  hasUnsavedChanges = true;
+  showHome();
+  await doSave();
+}
+
 /* ---------- Câblage des événements ---------- */
 function setupEvents() {
   const boardEl = $('#board');
@@ -1146,6 +1223,8 @@ function setupEvents() {
 
   $('#btn-home').addEventListener('click', showHome);
   $('#btn-export').addEventListener('click', onExport);
+  $('#btn-import').addEventListener('click', () => $('#file-import').click());
+  $('#file-import').addEventListener('change', onImport);
 
   // Écran de connexion Google Drive (présent uniquement en mode Drive)
   const btnConnect = $('#btn-connect');
@@ -1244,7 +1323,10 @@ function showConnect() {
   $('#view-board').hidden = true;
   $('#view-connect').hidden = false;
   $('#btn-home').hidden = true;
-  $('#btn-export').hidden = true; // rien à exporter tant qu'aucun tableau n'est chargé
+  // Rien à exporter tant qu'aucun tableau n'est chargé — et rien où importer
+  // tant qu'aucun fichier Drive n'est désigné : l'écriture échouerait.
+  $('#btn-export').hidden = true;
+  $('#btn-import').hidden = true;
   // Les deux boutons secondaires s'excluent : au tout premier usage on propose
   // de créer un tableau ; une fois un fichier mémorisé, on masque « Créer »
   // (un clic de trop ferait pointer l'app vers un fichier vide neuf) et l'on

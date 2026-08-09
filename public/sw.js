@@ -11,7 +11,7 @@
  */
 
 // À incrémenter à chaque déploiement : force le remplacement de l'ancienne coquille.
-const CACHE = 'organiseur-shell-v2';
+const CACHE = 'organiseur-shell-v3';
 
 const SHELL = [
   './',

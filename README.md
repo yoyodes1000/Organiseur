@@ -28,10 +28,26 @@ puis ouvrez http://localhost:8000 dans votre navigateur.
   - Survolez une carte pour la **supprimer** (✕).
 - **Enregistrement automatique** à chaque modification.
 - **Exporter** (en haut à droite) : télécharge une sauvegarde JSON datée.
+- **Importer** : restaure une sauvegarde. Le contenu du fichier **remplace**
+  l'intégralité des tableaux, après confirmation.
 
-## Données & sauvegarde
-- Vos données : `data/board.json` (non versionné, reste sur votre machine).
-- Sauvegarde cloud : cliquez sur **Exporter** puis déposez le fichier téléchargé dans votre Google Drive.
+## Où vivent les données
+
+L'application choisit son stockage d'après l'adresse qui la sert :
+
+| Adresse | Stockage | Fichier |
+|---|---|---|
+| `localhost` (via `start.bat`) | API PHP locale | `data/board.json` |
+| GitHub Pages, téléphone | Google Drive | `organiseur-board.json` |
+
+Les deux copies sont **indépendantes** : ce qui est modifié en local ne remonte
+pas dans le Drive, et inversement. Le pont entre les deux, ce sont les boutons
+Exporter et Importer.
+
+## Sauvegarde
+Cliquez sur **Exporter** : le fichier daté part dans vos téléchargements.
+Pour le restaurer, ou pour transférer un tableau d'un stockage à l'autre,
+cliquez sur **Importer** et choisissez ce fichier.
 
 ## Structure
 ```
